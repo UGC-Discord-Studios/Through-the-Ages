@@ -44,11 +44,17 @@
         <button class="tab-btn" data-target="tab-news">News</button>
         <button class="tab-btn" data-target="tab-achievements">Achievements</button>
         <button class="tab-btn" data-target="tab-screenshots">Screenshots</button>
+        <button class="tab-btn" data-target="tab-backups">Backups</button>
         <button class="tab-btn" data-target="tab-whitelist">Server Whitelist</button>
         <button class="tab-btn" data-target="tab-dashboard">Dashboard</button>
         <button class="tab-btn" data-target="tab-roadmap">Roadmap</button>
         <button class="tab-btn" data-target="tab-resourcepacks">Resource Packs</button>
         <button class="tab-btn" data-target="tab-settings">Settings</button>
+      </div>
+
+      <div id="update-banner" class="hidden" style="background: rgba(16,185,129,0.15); border: 1px solid #10b981; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; font-size: 13px;">
+        <span id="update-banner-text"></span>
+        <button id="install-update-btn" class="primary-btn hidden" style="margin: 0; padding: 4px 10px; font-size: 12px;">Restart & Update</button>
       </div>
 
       <div id="tab-main" class="tab-content active">
@@ -98,6 +104,18 @@
         <div id="screenshots-list" class="screenshot-grid">
           <!-- Screenshots populated here -->
         </div>
+      </div>
+
+      <div id="tab-backups" class="tab-content hidden">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+          <h2>World Backups</h2>
+          <div style="display: flex; gap: 8px;">
+            <button id="prune-backups-btn" class="secondary-btn">Keep Last 15</button>
+            <button id="refresh-backups-btn" class="secondary-btn">Refresh</button>
+          </div>
+        </div>
+        <p style="font-size: 14px; color: var(--text-secondary); margin-bottom: 12px;">Automatic zip backups created when advancing eras or hosting hourly.</p>
+        <div id="backups-list" style="display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto;"></div>
       </div>
 
       <div id="tab-whitelist" class="tab-content hidden">

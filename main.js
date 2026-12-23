@@ -9,6 +9,7 @@ const { Client } = require('minecraft-launcher-core');
 const msmc = require('msmc');
 const { ProgressMonitor, versionRoadmap, availableVersions, loadRoadmap, saveRoadmap } = require('./progress-monitor.js');
 const ServerManager = require('./server-manager.js');
+const { listBackups, deleteBackup, pruneBackups } = require('./backup-manager.js');
 const pidusage = require('pidusage');
 
 let statsInterval = null;
@@ -243,6 +244,19 @@ function createWindow() {
 app.whenReady().then(() => {
   migrateToProfiles();
   createWindow();
+
+  autoUpdater.on('update-available', (info) => {
+    if (mainWindow) mainWindow.webContents.send('update-status', { state: 'available', version: info && info.version });
+  });
+  autoUpdater.on('download-progress', (progress) => {
+    if (mainWindow) mainWindow.webContents.send('update-status', { state: 'downloading', percent: Math.round(progress.percent || 0) });
+  });
+  autoUpdater.on('update-downloaded', (info) => {
+    if (mainWindow) mainWindow.webContents.send('update-status', { state: 'downloaded', version: info && info.version });
+  });
+  autoUpdater.on('error', (err) => {
+    if (mainWindow) mainWindow.webContents.send('update-status', { state: 'error', error: err ? err.message : 'Unknown error' });
+  });
   autoUpdater.checkForUpdatesAndNotify();
 
   app.on('activate', function () {
@@ -252,6 +266,24 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', function () {
   if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('before-quit', async () => {
+  if (statsInterval) {
+    clearInterval(statsInterval);
+    statsInterval = null;
+  }
+  if (statsServer) {
+    try { statsUpnpClient.portUnmapping({ public: 25566 }); } catch (e) {}
+    try { statsServer.close(); } catch (e) {}
+    statsServer = null;
+  }
+  if (serverManager && serverManager.serverProcess) {
+    try { await serverManager.stopServer(); } catch (e) {}
+  }
+  if (rpc && discordReady) {
+    try { rpc.destroy(); } catch (e) {}
+  }
 });
 
 ipcMain.handle('auto-login', async (event) => {
@@ -425,6 +457,23 @@ ipcMain.on('reset-state', (event) => {
   }
 });
 
+ipcMain.on('advance-version', (event) => {
+  if (progressMonitor) {
+    progressMonitor.advanceVersion();
+  } else {
+    setupProgressMonitor();
+    const statePath = path.join(getProfileDir(), "state.json");
+    if (fs.existsSync(statePath)) {
+      try {
+        const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+        const idx = versionRoadmap.findIndex(v => v.id === state.currentVersion);
+        if (idx !== -1) progressMonitor.currentVersionIndex = idx;
+      } catch (e) { }
+    }
+    progressMonitor.advanceVersion();
+  }
+});
+
 ipcMain.on('skip-version', (event) => {
   if (progressMonitor) {
     if (progressMonitor.currentVersionIndex < versionRoadmap.length - 1) {
@@ -507,13 +556,12 @@ ipcMain.on('host-server', async (event, { version }) => {
       }
     );
 
-    // Start monitoring (we monitor the host's client stats to progress the server!)
-    if (!progressMonitor) {
-      setupProgressMonitor();
-    }
+  // Stop monitoring (we monitor the host's client stats to progress the server!)
+  if (!progressMonitor) {
+    setupProgressMonitor();
+  }
 
-    const idx = versionRoadmap.findIndex(v => v.id === version);
-    if (idx !== -1) progressMonitor.currentVersionIndex = idx;
+  if (idx !== -1) progressMonitor.currentVersionIndex = idx;
 
     // Note: we need the username of the host to monitor their stats. 
     // For simplicity, we just look for any stats file in the instance directory.
@@ -583,7 +631,12 @@ function setupProgressMonitor() {
     getProfileDir(),
     async (currentVersion, nextVersion) => {
       const statePath = path.join(getProfileDir(), "state.json");
-      fs.writeFileSync(statePath, JSON.stringify({ currentVersion: nextVersion.id }));
+      let state = {};
+      if (fs.existsSync(statePath)) {
+        try { state = JSON.parse(fs.readFileSync(statePath, 'utf8')); } catch (e) { }
+      }
+      state.currentVersion = nextVersion.id;
+      fs.writeFileSync(statePath, JSON.stringify(state));
 
       if (mainWindow) mainWindow.webContents.send('goal-reached', { oldVersion: currentVersion, newVersion: nextVersion });
 
@@ -638,10 +691,15 @@ function setupProgressMonitor() {
         }
 
         // Start new server
-        setDiscordActivity('Hosting Server ' + versionInfo.id, 'Multiplayer');
-        await serverManager.startServer(nextVersion, await resolveJava(getRequiredJavaVersion(nextVersion.id)), (log) => {
-          if (mainWindow) mainWindow.webContents.send('server-log', log);
-        });
+        setDiscordActivity('Hosting Server ' + nextVersion.id, 'Multiplayer');
+        await serverManager.startServer(
+          getProfileDir(),
+          nextVersion,
+          await resolveJava(getRequiredJavaVersion(nextVersion.id)),
+          (log) => {
+            if (mainWindow) mainWindow.webContents.send('server-log', log);
+          }
+        );
         progressMonitor.startWatching('host');
       }
     },
@@ -738,7 +796,7 @@ ipcMain.on('launch', async (event, { profile, version }) => {
       const worlds = fs.readdirSync(savesDir);
       for (const world of worlds) {
         const worldDir = path.join(savesDir, world);
-        migrateStatsTo17(worldDir, rootDir, profile.id, profile.name);
+        migrateStatsTo17(worldDir, rootDir, profile ? profile.id : null, profile ? profile.name : null);
       }
     }
   }
@@ -752,6 +810,7 @@ ipcMain.on('launch', async (event, { profile, version }) => {
     }
   }
 
+  const settings = getSettings();
   let opts = {
     clientPackage: null,
     authorization: profile,
@@ -761,8 +820,8 @@ ipcMain.on('launch', async (event, { profile, version }) => {
       type: "release"
     },
     memory: {
-      max: "4G",
-      min: "2G"
+      max: settings.ramMax || "4G",
+      min: settings.ramMin || "2G"
     }
   };
 
@@ -835,6 +894,8 @@ ipcMain.on('launch', async (event, { profile, version }) => {
       fs.writeFileSync(statePath, JSON.stringify(state));
       if (mainWindow) mainWindow.webContents.send('playtime-update', state.totalPlaytime);
     }
+
+    if (mainWindow) mainWindow.webContents.send('game-closed', e);
 
     // Only stop if we aren't hosting
     if (!serverManager || !serverManager.serverProcess) {
@@ -1005,20 +1066,28 @@ ipcMain.on('get-whitelist', (event) => {
   event.reply('whitelist-data', getWhitelist());
 });
 
+// Backups & Update IPC
+ipcMain.handle('list-backups', () => listBackups(getProfileDir()));
+ipcMain.handle('delete-backup', (e, fileName) => deleteBackup(getProfileDir(), fileName));
+ipcMain.handle('prune-backups', (e, maxKeep) => ({ deleted: pruneBackups(getProfileDir(), typeof maxKeep === 'number' ? maxKeep : 15) }));
+ipcMain.on('install-update', () => autoUpdater.quitAndInstall());
+
 ipcMain.on('add-whitelist', async (event, name) => {
   const users = getWhitelist();
   if (!users.find(u => u.name.toLowerCase() === name.toLowerCase())) {
     let uuid = "";
     try {
       const res = await new Promise((resolve) => {
-        require('https').get(`https://api.mojang.com/users/profiles/minecraft/${name}`, (response) => {
+        const req = require('https').get(`https://api.mojang.com/users/profiles/minecraft/${encodeURIComponent(name)}`, (response) => {
           let data = '';
           response.on('data', chunk => data += chunk);
           response.on('end', () => {
-            if (response.statusCode === 200) resolve(JSON.parse(data));
-            else resolve(null);
+            if (response.statusCode === 200) {
+              try { resolve(JSON.parse(data)); } catch (e) { resolve(null); }
+            } else resolve(null);
           });
         });
+        req.on('error', () => resolve(null));
       });
       if (res && res.id) {
         uuid = formatUUID(res.id);
@@ -1120,8 +1189,15 @@ ipcMain.handle('get-screenshots', (e, version) => {
 
 ipcMain.on('delete-screenshot', (e, filePath) => {
   try {
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+    if (!filePath || typeof filePath !== 'string') return;
+    const resolved = path.resolve(filePath);
+    const instancesDir = path.resolve(getProfileDir(), 'instances');
+    if (!resolved.startsWith(instancesDir + path.sep) || !resolved.includes(`${path.sep}screenshots${path.sep}`)) {
+      console.error("Blocked attempt to delete file outside screenshots dir:", filePath);
+      return;
+    }
+    if (fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
     }
   } catch (err) {
     console.error("Failed to delete screenshot:", err);
@@ -1184,13 +1260,23 @@ ipcMain.handle('start-stats-server', (e) => {
       
       if (req.method === 'POST' && req.url === '/sync-stats') {
         let body = '';
-        req.on('data', chunk => body += chunk);
+        let aborted = false;
+        req.on('data', chunk => {
+          body += chunk;
+          if (body.length > 65536) {
+            aborted = true;
+            res.writeHead(413, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: 'Payload too large' }));
+            req.destroy();
+          }
+        });
         req.on('end', () => {
+          if (aborted) return;
           try {
             const data = JSON.parse(body);
             const { username, statsData } = data;
             
-            if (username && statsData) {
+            if (username && typeof username === 'string' && /^[a-zA-Z0-9_]{1,16}$/.test(username) && statsData && typeof statsData === 'object') {
               const crypto = require('crypto');
               const generateOfflineUUID = (name) => {
                   const hash = crypto.createHash('md5').update('OfflinePlayer:' + name).digest();

@@ -30,36 +30,30 @@ class ServerManager {
         }
         
         return new Promise((resolve, reject) => {
-            const file = fs.createWriteStream(jarPath);
-            https.get(url, (response) => {
-                if (response.statusCode === 301 || response.statusCode === 302) {
-                     // Handle redirects
-                     https.get(response.headers.location, (res2) => {
-                         if (res2.statusCode !== 200) {
-                             file.close();
-                             fs.unlinkSync(jarPath);
-                             return reject(new Error(`Failed to download server: HTTP ${res2.statusCode}`));
-                         }
-                         res2.pipe(file);
-                         file.on('finish', () => { file.close(); resolve(jarPath); });
-                     }).on('error', (err) => {
-                         file.close();
-                         fs.unlinkSync(jarPath);
-                         reject(err);
-                     });
-                } else if (response.statusCode !== 200) {
-                    file.close();
-                    fs.unlinkSync(jarPath);
-                    return reject(new Error(`Failed to download server: HTTP ${response.statusCode}`));
-                } else {
+            const downloadWithRedirects = (targetUrl, redirectsLeft = 5) => {
+                if (redirectsLeft < 0) return reject(new Error('Too many redirects'));
+                const file = fs.createWriteStream(jarPath);
+                const client = targetUrl.startsWith('http://') ? require('http') : https;
+                client.get(targetUrl, (response) => {
+                    if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
+                        file.close();
+                        try { fs.unlinkSync(jarPath); } catch (e) {}
+                        return downloadWithRedirects(response.headers.location, redirectsLeft - 1);
+                    }
+                    if (response.statusCode !== 200) {
+                        file.close();
+                        try { fs.unlinkSync(jarPath); } catch (e) {}
+                        return reject(new Error(`Failed to download server: HTTP ${response.statusCode}`));
+                    }
                     response.pipe(file);
                     file.on('finish', () => { file.close(); resolve(jarPath); });
-                }
-            }).on('error', (err) => {
-                file.close();
-                fs.unlinkSync(jarPath);
-                reject(err);
-            });
+                }).on('error', (err) => {
+                    file.close();
+                    try { fs.unlinkSync(jarPath); } catch (e) {}
+                    reject(err);
+                });
+            };
+            downloadWithRedirects(url);
         });
     }
 
@@ -171,7 +165,9 @@ class ServerManager {
             } catch (err) {
                 onLog("Routine backup failed: " + err.message);
             } finally {
-                this.serverProcess.stdin.write('save-on\n');
+                if (this.serverProcess && this.serverProcess.stdin && this.serverProcess.stdin.writable) {
+                    this.serverProcess.stdin.write('save-on\n');
+                }
             }
         }, 5000);
     }
@@ -186,15 +182,34 @@ class ServerManager {
                 return;
             }
             
-            // Send save-all and stop commands
-            this.serverProcess.stdin.write('save-all\n');
-            setTimeout(() => {
-                this.serverProcess.stdin.write('stop\n');
-            }, 1000);
-            
-            this.serverProcess.on('close', () => {
+            const proc = this.serverProcess;
+            let settled = false;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(forceKillTimer);
                 resolve();
-            });
+            };
+
+            const forceKillTimer = setTimeout(() => {
+                try { if (this.serverProcess) this.serverProcess.kill(); } catch (e) {}
+                finish();
+            }, 15000);
+
+            proc.once('close', finish);
+
+            // Send save-all and stop commands
+            if (proc.stdin && proc.stdin.writable) {
+                proc.stdin.write('save-all\n');
+                setTimeout(() => {
+                    if (proc.stdin && proc.stdin.writable) {
+                        proc.stdin.write('stop\n');
+                    }
+                }, 1000);
+            } else {
+                try { proc.kill(); } catch (e) {}
+                finish();
+            }
         });
     }
 }

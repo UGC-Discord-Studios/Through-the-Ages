@@ -49,13 +49,86 @@ launchBtn.addEventListener('click', () => {
     profile: currentProfile,
     version: currentVersion
   });
+});
 
-  // Basic reset after a few seconds (in a real app, listen for launch events)
-  setTimeout(() => {
-    launchBtn.disabled = false;
-    launchBtn.innerText = 'Play';
-    statusMsg.innerText = 'Game is running...';
-  }, 5000);
+ipcRenderer.on('game-closed', () => {
+  launchBtn.disabled = false;
+  launchBtn.innerText = 'Play Client';
+  statusMsg.innerText = 'Game closed.';
+});
+
+// Update banner
+const updateBanner = document.getElementById('update-banner');
+const updateBannerText = document.getElementById('update-banner-text');
+const installUpdateBtn = document.getElementById('install-update-btn');
+if (installUpdateBtn) {
+  installUpdateBtn.addEventListener('click', () => ipcRenderer.send('install-update'));
+}
+ipcRenderer.on('update-status', (event, status) => {
+  if (!updateBanner || !updateBannerText) return;
+  if (status.state === 'available') {
+    updateBanner.classList.remove('hidden');
+    updateBannerText.textContent = `Update v${status.version || ''} available — downloading...`;
+  } else if (status.state === 'downloading') {
+    updateBanner.classList.remove('hidden');
+    updateBannerText.textContent = `Downloading update: ${status.percent}%`;
+  } else if (status.state === 'downloaded') {
+    updateBanner.classList.remove('hidden');
+    updateBannerText.textContent = `Update v${status.version || ''} ready to install.`;
+    if (installUpdateBtn) installUpdateBtn.classList.remove('hidden');
+  } else if (status.state === 'error') {
+    updateBanner.classList.remove('hidden');
+    updateBannerText.textContent = `Update error: ${status.error}`;
+  }
+});
+
+// Backups tab
+const backupsList = document.getElementById('backups-list');
+const refreshBackupsBtn = document.getElementById('refresh-backups-btn');
+const pruneBackupsBtn = document.getElementById('prune-backups-btn');
+
+async function loadBackups() {
+  if (!backupsList) return;
+  const backups = await ipcRenderer.invoke('list-backups');
+  backupsList.innerHTML = '';
+  if (!backups || backups.length === 0) {
+    const empty = document.createElement('p');
+    empty.style.color = 'var(--text-secondary)';
+    empty.textContent = 'No backups found yet.';
+    backupsList.appendChild(empty);
+    return;
+  }
+  for (const b of backups) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;background:var(--bg-tertiary);padding:8px 12px;border-radius:6px;font-size:13px;';
+    const info = document.createElement('div');
+    const mb = (b.size / (1024 * 1024)).toFixed(1);
+    info.textContent = `${b.name} (${mb} MB)`;
+    const delBtn = document.createElement('button');
+    delBtn.className = 'secondary-btn';
+    delBtn.style.cssText = 'margin:0;padding:4px 10px;font-size:12px;';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      if (!confirm(`Delete backup ${b.name}?`)) return;
+      await ipcRenderer.invoke('delete-backup', b.name);
+      loadBackups();
+    });
+    row.appendChild(info);
+    row.appendChild(delBtn);
+    backupsList.appendChild(row);
+  }
+}
+
+if (refreshBackupsBtn) refreshBackupsBtn.addEventListener('click', loadBackups);
+if (pruneBackupsBtn) {
+  pruneBackupsBtn.addEventListener('click', async () => {
+    const res = await ipcRenderer.invoke('prune-backups', 15);
+    if (res && res.deleted > 0) alert(`Removed ${res.deleted} old backup(s).`);
+    loadBackups();
+  });
+}
+document.querySelectorAll('.tab-btn[data-target="tab-backups"]').forEach((btn) => {
+  btn.addEventListener('click', loadBackups);
 });
 
 const resetBtn = document.getElementById('reset-btn');

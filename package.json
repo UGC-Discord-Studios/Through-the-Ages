@@ -1,6 +1,6 @@
 {
   "name": "mc-tta",
-  "version": "0.4.1-beta",
+  "version": "0.4.3-beta",
   "description": "Through the Ages Minecraft Launcher",
   "repository": "https://github.com/UGC-Discord-Studios/Through-the-Ages",
   "main": "main.js",
@@ -30,7 +30,9 @@
     "directories": {
       "output": "dist"
     },
-    "publish": ["github"]
+    "publish": [
+      "github"
+    ]
   },
   "keywords": [],
   "author": "UGC Discord Group",
